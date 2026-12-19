@@ -47,7 +47,7 @@ import pybindcef
 from kivy import platform
 from kivy.clock import Clock
 from kivy.core.window import Window
-from kivy.graphics import Color, PopMatrix, PushMatrix, Rectangle, Scale, Translate
+from kivy.graphics import Color, Rectangle, RenderContext
 from kivy.graphics.texture import Texture
 from kivy.properties import (
     BooleanProperty,
@@ -57,6 +57,101 @@ from kivy.properties import (
     StringProperty,
 )
 from kivy.uix.widget import Widget
+
+try:
+    import numpy as np
+except ImportError:
+    np = None
+
+# Upload CEF's BGRA bytes as 'rgba' to avoid Kivy's CPU swizzle fallback
+# (and Kivy's EXT_texture_format_BGRA888 typo on GLES), then swap R/B on GPU.
+_BGRA_SWAP_FS = """
+$HEADER$
+uniform float u_swap_rb;
+void main(void) {
+    vec4 c = texture2D(texture0, tex_coord0);
+    gl_FragColor = frag_color * mix(c, c.bgra, u_swap_rb);
+}
+"""
+
+
+def _coalesce_dirty_rects(
+    dirty_rects, width, height, max_rects=4, full_frame_ratio=0.65
+):
+    """
+    Clamp and merge CEF dirty rects to cut per-call glTexSubImage2D overhead.
+
+    Returns:
+        - ``None`` if all rects are empty after clamping (nothing to upload).
+        - ``[]`` if a full-frame upload is cheaper than slicing/sub-uploading.
+        - A non-empty list of ``(rx, ry, rw, rh)`` tuples otherwise.
+    """
+    frame_area = width * height
+    if frame_area <= 0:
+        return None
+
+    rects = []
+    total_area = 0
+    for rx, ry, rw, rh in dirty_rects:
+        x1 = max(0, int(rx))
+        y1 = max(0, int(ry))
+        x2 = min(width, int(rx) + int(rw))
+        y2 = min(height, int(ry) + int(rh))
+        cw = x2 - x1
+        ch = y2 - y1
+        if cw > 0 and ch > 0:
+            if cw == width and ch == height:
+                return []
+            rects.append([x1, y1, x2, y2])
+            total_area += cw * ch
+
+    if not rects:
+        return None
+    if total_area >= frame_area * full_frame_ratio:
+        return []
+
+    if len(rects) > 1:
+        # Fast collapse if the overall bounding box barely adds wasted pixels.
+        bx1 = min(r[0] for r in rects)
+        by1 = min(r[1] for r in rects)
+        bx2 = max(r[2] for r in rects)
+        by2 = max(r[3] for r in rects)
+        bbox_area = (bx2 - bx1) * (by2 - by1)
+        if bbox_area <= total_area * 1.25 + 4096:
+            rects = [[bx1, by1, bx2, by2]]
+        else:
+            # Greedily merge pairs with minimal wasted area.
+            while len(rects) > 1:
+                best_pair = None
+                best_waste = None
+                n = len(rects)
+                for i in range(n):
+                    ax1, ay1, ax2, ay2 = rects[i]
+                    area_a = (ax2 - ax1) * (ay2 - ay1)
+                    for j in range(i + 1, n):
+                        bx1, by1, bx2, by2 = rects[j]
+                        area_b = (bx2 - bx1) * (by2 - by1)
+                        ux1 = ax1 if ax1 < bx1 else bx1
+                        uy1 = ay1 if ay1 < by1 else by1
+                        ux2 = ax2 if ax2 > bx2 else bx2
+                        uy2 = ay2 if ay2 > by2 else by2
+                        waste = (ux2 - ux1) * (uy2 - uy1) - area_a - area_b
+                        if best_waste is None or waste < best_waste:
+                            best_waste = waste
+                            best_pair = (i, j, ux1, uy1, ux2, uy2, min(area_a, area_b))
+                if best_pair is None:
+                    break
+                i, j, ux1, uy1, ux2, uy2, min_area = best_pair
+                if len(rects) <= max_rects and best_waste > 4096 + 0.2 * min_area:
+                    break
+                rects[i] = [ux1, uy1, ux2, uy2]
+                rects.pop(j)
+
+    merged_area = sum((x2 - x1) * (y2 - y1) for x1, y1, x2, y2 in rects)
+    if merged_area >= frame_area * full_frame_ratio:
+        return []
+
+    return [(x1, y1, x2 - x1, y2 - y1) for x1, y1, x2, y2 in rects]
 
 # --------
 # CEF modifier flag bitmask constants
@@ -255,7 +350,11 @@ class AdBlocker:
         for list_url in self._filter_urls:
             try:
                 print(f"[AdBlocker] Fetching {list_url} …")
-                with urllib.request.urlopen(list_url, timeout=15) as resp:
+                req = urllib.request.Request(
+                    list_url,
+                    headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"}
+                )
+                with urllib.request.urlopen(req, timeout=15) as resp:
                     rules = resp.read().decode("utf-8", errors="replace")
                 filter_set.add_filter_list(rules)
                 print(f"[AdBlocker] ✓ {list_url}")
@@ -415,13 +514,25 @@ class CefWebView(Widget):
     on_fullscreen_mode_change = ObjectProperty(None, allownone=True)
 
     def __init__(self, **kwargs):
+        self.canvas = RenderContext(
+            fs=_BGRA_SWAP_FS,
+            use_parent_projection=True,
+            use_parent_modelview=True,
+        )
         super().__init__(**kwargs)
+        self.canvas["u_swap_rb"] = 0.0 if self.shared_texture_enabled else 1.0
 
         self._current_modifiers = 0
         self._mouse_mods = 0  # bitmask of currently-held mouse buttons
         self.mapped = False
         self.current_handle = 0
-        self.tex = Texture.create(size=tuple(self.texture_size), colorfmt="bgra")
+        self._dirty_scratch = bytearray()
+
+        colorfmt = "bgra" if self.shared_texture_enabled else "rgba"
+        self.tex = Texture.create(
+            size=tuple(self.texture_size), colorfmt=colorfmt, mipmap=False
+        )
+        self.tex.flip_vertical()
 
         self._cef_focused = False
         self._keyboard = None
@@ -431,11 +542,12 @@ class CefWebView(Widget):
         w, h = self.texture_size
         with self.canvas.after:
             Color(1, 1, 1, 1)
-            PushMatrix()
-            self.translate = Translate(0, h)
-            self.scale = Scale(1, -1, 1)
-            self.rect = Rectangle(texture=self.tex, pos=self.pos, size=(w, h))
-            PopMatrix()
+            self.rect = Rectangle(
+                texture=self.tex,
+                pos=self.pos,
+                size=(w, h),
+                tex_coords=self.tex.tex_coords,
+            )
 
         self.bind(pos=self.update_rect, size=self.update_rect)
 
@@ -790,11 +902,8 @@ class CefWebView(Widget):
         w, h = int(self.size[0]), int(self.size[1])
         if w > 0 and h > 0 and self.browser:
             self.browser.resize(w, h)
-        if hasattr(self, "rect"):
-            self.rect.pos = self.pos
-            self.rect.size = self.size
-        if hasattr(self, "translate"):
-            self.translate.y = self.size[1]
+        self.rect.pos = self.pos
+        self.rect.size = self.size
 
     def _on_gpu_paint(self, handle_id, width, height):
         if handle_id != self.current_handle:
@@ -803,48 +912,84 @@ class CefWebView(Widget):
             self.mapped = True
         self.canvas.ask_update()
 
+    def _pack_dirty_rect(self, view, frame_arr, stride, rx, ry, rw, rh):
+        """Return a contiguous, writable 1D buffer for the given dirty rect."""
+        if rx == 0 and rw == stride // 4:
+            sl = view[ry * stride : (ry + rh) * stride]
+            return sl.tobytes() if view.readonly else sl
+
+        if frame_arr is not None:
+            return np.ascontiguousarray(frame_arr[ry : ry + rh, rx : rx + rw]).ravel()
+
+        row_bytes = rw * 4
+        need = row_bytes * rh
+        if len(self._dirty_scratch) < need:
+            self._dirty_scratch = bytearray(need)
+        dst = memoryview(self._dirty_scratch)[:need]
+        src_pos = ry * stride + rx * 4
+        dst_pos = 0
+        for _ in range(rh):
+            dst[dst_pos : dst_pos + row_bytes] = view[src_pos : src_pos + row_bytes]
+            src_pos += stride
+            dst_pos += row_bytes
+        return dst
+
     def _on_cpu_paint(self, buffer_view, width, height, dirty_rects):
         try:
             tex_resized = False
             if self.tex.width != width or self.tex.height != height:
-                self.tex = Texture.create(size=(width, height), colorfmt="bgra")
+                self.tex = Texture.create(
+                    size=(width, height), colorfmt="rgba", mipmap=False
+                )
+                self.tex.flip_vertical()
                 self.rect.texture = self.tex
+                self.rect.tex_coords = self.tex.tex_coords
                 tex_resized = True
 
-            if tex_resized or not dirty_rects:
-                # Full upload on resize or if CEF gives no dirty rects.
-                self.tex.blit_buffer(buffer_view, colorfmt="bgra", bufferfmt="ubyte")
+            rects = (
+                []
+                if (tex_resized or not dirty_rects)
+                else _coalesce_dirty_rects(dirty_rects, width, height)
+            )
+            if rects is None:
+                return
+
+            if not rects:
+                # Full-frame upload (resize, no dirty rects, or large dirty area).
+                if isinstance(buffer_view, bytes):
+                    full_buf = buffer_view
+                else:
+                    view = memoryview(buffer_view)
+                    full_buf = view.tobytes() if view.readonly else buffer_view
+                self.tex.blit_buffer(
+                    full_buf,
+                    size=(width, height),
+                    colorfmt="rgba",
+                    bufferfmt="ubyte",
+                    mipmap_generation=False,
+                )
             else:
                 stride = width * 4
                 view = memoryview(buffer_view)
-
-                for rx, ry, rw, rh in dirty_rects:
-                    # Clamp to actual texture dimensions.
-                    rx = max(0, min(rx, width))
-                    ry = max(0, min(ry, height))
-                    rw = max(0, min(rw, width - rx))
-                    rh = max(0, min(rh, height - ry))
-                    if rw == 0 or rh == 0:
-                        continue
-
-                    row_len = rw * 4
-                    parts = []
-                    for y in range(ry, ry + rh):
-                        start = y * stride + rx * 4
-                        parts.append(view[start : start + row_len])
-
-                    region = b"".join(parts)
-
-                    # The Scale(1,-1,1) canvas transform flips the whole texture
-                    # visually. A full blit_buffer maps CEF row N -> texture y=N
-                    # with no extra flip, so dirty rects must use the same mapping:
-                    # pos y = ry directly.
+                frame_arr = (
+                    np.frombuffer(
+                        view, dtype=np.uint8, count=height * width * 4
+                    ).reshape(height, width, 4)
+                    if np is not None
+                    else None
+                )
+                for rx, ry, rw, rh in rects:
+                    region = self._pack_dirty_rect(
+                        view, frame_arr, stride, rx, ry, rw, rh
+                    )
+                    # tex.flip_vertical() maps CEF's top-left (rx, ry) directly to pos.
                     self.tex.blit_buffer(
                         region,
                         size=(rw, rh),
                         pos=(rx, ry),
-                        colorfmt="bgra",
+                        colorfmt="rgba",
                         bufferfmt="ubyte",
+                        mipmap_generation=False,
                     )
 
             self.canvas.ask_update()

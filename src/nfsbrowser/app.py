@@ -503,8 +503,9 @@ class NfsBrowser(CarbonApp):
                 master.add_widget(master.loading_layout)
                 _layout_ref = None
             else:
-                master.remove_widget(master.loading_layout)
-                master.loading_layout = None
+                if hasattr(master, "loading_layout") and master.loading_layout is not None:
+                    master.remove_widget(master.loading_layout)
+                    master.loading_layout = None
         except Exception as e:
             Logger.error(f"NfsBrowser: Loading State Error {e}")
             return None

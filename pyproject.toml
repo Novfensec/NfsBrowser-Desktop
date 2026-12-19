@@ -23,12 +23,17 @@ build-backend = "uv_build"
 
 [tool.uv.sources]
 carbonkivy = { git = "https://github.com/CarbonKivy/CarbonKivy", rev = "master" }
-pybindcef = { git = "https://github.com/Novfensec/pybindcef", rev="main" }
-ksproject = { git = "https://github.com/kivy-school/ksproject", rev = "windows-support" }
+pybindcef = { git = "https://github.com/Novfensec/pybindcef", rev = "main" }
+ksproject = { git = "https://github.com/kivy-school/ksproject", rev = "devel-win" }
+ksp-bootstraps = { git = "https://github.com/kivy-school/ksp-bootstraps", branch = "devel-win" }
+carboninstaller = { git = "https://github.com/CarbonKivy/CarbonInstaller", rev = "master" }
 
 [dependency-groups]
 dev = [
     "ksproject",
+    "ksp-bootstraps",
+    "carboninstaller",
+    "pillow>=13.0.0",
 ]
 
 [tool.uv]

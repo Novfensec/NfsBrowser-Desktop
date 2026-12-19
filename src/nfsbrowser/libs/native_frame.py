@@ -1,10 +1,11 @@
+from __future__ import annotations
+
 import ctypes
 import platform
 import sys
 from ctypes import wintypes
 
 from kivy.clock import Clock
-from kivy.core.window import Window
 
 if platform.system() == "Windows":
     user32 = ctypes.windll.user32
@@ -67,14 +68,21 @@ class NativeFrame:
     """Encapsulates Win32/DWM hooks to provide a borderless resizable window
     with native taskbar-aware maximization and aero-snap support."""
 
-    def __init__(self, border_width=5):
+    def __init__(
+        self,
+        border_width: int = 5,
+        min_width: int = 720,
+        min_height: int = 480,
+    ) -> None:
         self.border_width = border_width
+        self.min_width = min_width
+        self.min_height = min_height
         self.old_wndproc = None
         self.wndproc_hook = None
         if platform.system() == "Windows":
             Clock.schedule_once(self._apply, 0.1)
 
-    def _apply(self, dt):
+    def _apply(self, dt) -> None:
         hwnd = user32.GetActiveWindow()
         if not hwnd:
             Clock.schedule_once(self._apply, 0.1)
@@ -116,17 +124,24 @@ class NativeFrame:
         raw_old_ptr = GetWindowLongPtr(hwnd, GWLP_WNDPROC)
         self.old_wndproc = WNDPROC(raw_old_ptr)
 
-        border_w = self.border_width
+        try:
+            user32.GetDpiForWindow.argtypes = [wintypes.HWND]
+            user32.GetDpiForWindow.restype = wintypes.UINT
+            dpi_scale = (user32.GetDpiForWindow(hwnd) or 96) / 96.0
+        except Exception:
+            dpi_scale = 1.0
+
+        border_w = max(4, int(round(self.border_width * dpi_scale)))
+        min_w = int(round(self.min_width * dpi_scale))
+        min_h = int(round(self.min_height * dpi_scale))
 
         def wndproc(hwnd, msg, wparam, lparam):
             try:
-                # WM_NCCALCSIZE: Remove standard top border
                 if msg == 0x0083 and wparam:
                     if user32.IsZoomed(hwnd):
                         params = ctypes.cast(
                             lparam, ctypes.POINTER(NCCALCSIZE_PARAMS)
                         ).contents
-                        # SM_CXSIZEFRAME = 32, SM_CYSIZEFRAME = 33, SM_CXPADDEDBORDER = 92
                         border_x = user32.GetSystemMetrics(
                             32
                         ) + user32.GetSystemMetrics(92)
