@@ -1,0 +1,54 @@
+Privacy Policy for NfsBrowser (Desktop)
+Effective Date: December 19, 2026
+
+This Privacy Policy explains how NfsBrowser ("we", "us", or "our"), developed by
+Kartavya Shukla, handles your data when you use the NfsBrowser desktop web
+browser application (the "App"). We are committed to protecting your privacy.
+
+1. Data We Do Not Collect
+We do not operate tracking servers and do not collect, sell, or transmit your:
+- Browsing history
+- Search queries
+- Downloaded files
+- Cookies, passwords, or form data
+- Application settings or telemetry
+
+All of this information stays locally on your computer and is not sent to us.
+
+2. Local Storage
+To function as a desktop web browser powered by the Chromium Embedded Framework
+(CEF) via pybindcef, the App stores data locally on your computer, including:
+- Application preferences (such as theme, default search engine, and window
+  state) in ~/.nfsbrowser/config.json
+- Browser cache, cookies, local storage, and session data managed by CEF
+- Diagnostic logs written locally by CEF (e.g., cef.log inside the app data /
+  environment directory)
+- Files you explicitly choose to download
+
+You can remove this local data at any time by deleting the App's local
+configuration/cache folders or uninstalling the App.
+
+3. Third-Party Websites and Search Engines
+When you visit a website or run a search (for example, Google or Bing) through
+the App, those third-party services receive standard network data (such as your
+IP address, user agent, and request details) and may set cookies according to
+their own privacy policies. We do not control the privacy practices of
+third-party websites or search engines and encourage you to review their
+policies.
+
+4. Security
+The App relies on the Chromium Embedded Framework (CEF) to render web content
+and on built-in content/ad blocking where enabled. However, no internet
+transmission or software is guaranteed to be 100% secure. You are responsible
+for keeping your operating system updated and avoiding malicious websites.
+
+5. Children's Privacy
+The App does not knowingly collect personal information from children.
+
+6. Changes to This Policy
+We may update this Privacy Policy from time to time. Updated versions will be
+included with new releases of the App.
+
+7. Contact Us
+If you have any questions about this Privacy Policy or how NfsBrowser handles
+data, please contact: novfensec@protonmail.com
