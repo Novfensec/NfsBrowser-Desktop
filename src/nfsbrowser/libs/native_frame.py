@@ -6,6 +6,7 @@ import sys
 from ctypes import wintypes
 
 from kivy.clock import Clock
+from kivy.core.window import Window
 
 if platform.system() == "Windows":
     user32 = ctypes.windll.user32
@@ -71,22 +72,57 @@ class NativeFrame:
     def __init__(
         self,
         border_width: int = 5,
-        min_width: int = 720,
-        min_height: int = 480,
+        min_width: int = 800,
+        min_height: int = 600,
     ) -> None:
         self.border_width = border_width
         self.min_width = min_width
         self.min_height = min_height
         self.old_wndproc = None
         self.wndproc_hook = None
-        if platform.system() == "Windows":
-            Clock.schedule_once(self._apply, 0.1)
+        self._applied = False
 
-    def _apply(self, dt) -> None:
-        hwnd = user32.GetActiveWindow()
-        if not hwnd:
-            Clock.schedule_once(self._apply, 0.1)
+    def get_hwnd(self) -> int:
+        if platform.system() != "Windows":
+            return 0
+        try:
+            hwnd = Window.get_window_info().window
+            if hwnd:
+                return int(hwnd)
+        except Exception:
+            pass
+        return int(user32.GetActiveWindow() or 0)
+
+    def sync_dpi(self, hwnd: int = 0) -> None:
+        """Sync Kivy Window.dpi/_density from the real HWND (hidden windows break GetActiveWindow)."""
+        if platform.system() != "Windows":
             return
+        hwnd = hwnd or self.get_hwnd()
+        if not hwnd:
+            return
+        try:
+            user32.GetDpiForWindow.argtypes = [wintypes.HWND]
+            user32.GetDpiForWindow.restype = wintypes.UINT
+            dpi = float(user32.GetDpiForWindow(hwnd) or 0)
+            if dpi > 0:
+                Window.dpi = dpi
+                Window._density = dpi / 96.0
+        except Exception:
+            pass
+
+    def show(self) -> None:
+        Window.show()
+        self.sync_dpi()
+
+    def apply(self, *_args) -> None:
+        if self._applied or platform.system() != "Windows":
+            return
+        hwnd = self.get_hwnd()
+        if not hwnd:
+            Clock.schedule_once(self.apply, 0.05)
+            return
+        self._applied = True
+        self.sync_dpi(hwnd)
 
         GWL_STYLE = -16
         WS_CAPTION = 0x00C00000
@@ -205,8 +241,8 @@ class NativeFrame:
                         monitor_info.rcWork.top - monitor_info.rcMonitor.top
                     )
 
-                    mmi.ptMinTrackSize.x = 800
-                    mmi.ptMinTrackSize.y = 600
+                    mmi.ptMinTrackSize.x = min_w
+                    mmi.ptMinTrackSize.y = min_h
 
                     return 0
 

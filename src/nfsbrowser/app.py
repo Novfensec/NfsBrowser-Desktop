@@ -9,6 +9,35 @@ from .root import ROOT
 os.environ["KIVY_NO_FILELOG"] = "1"
 os.environ["KIVY_NO_CONFIG"] = "1"
 
+if platform.system() == "Windows":
+    user32 = ctypes.windll.user32
+    try:
+        # Must run before importing Kivy/SDL2 so metrics and window sizing use true monitor DPI.
+        user32.SetProcessDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+        user32.SetProcessDpiAwarenessContext.restype = ctypes.c_bool
+        if not user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):  # PER_MONITOR_AWARE_V2
+            raise OSError("SetProcessDpiAwarenessContext failed")
+    except Exception:
+        try:
+            if hasattr(ctypes.windll.shcore, "SetProcessDpiAwareness"):
+                try:
+                    ctypes.windll.shcore.SetProcessDpiAwareness(2)  # PER_MONITOR_DPI_AWARE
+                except Exception:
+                    ctypes.windll.shcore.SetProcessDpiAwareness(1)
+            else:
+                user32.SetProcessDPIAware()
+        except Exception:
+            pass
+
+    try:
+        user32.GetDpiForSystem.argtypes = []
+        user32.GetDpiForSystem.restype = ctypes.c_uint
+        sys_dpi = user32.GetDpiForSystem() or 96
+    except Exception:
+        sys_dpi = 96
+    os.environ.setdefault("KIVY_DPI", str(sys_dpi))
+    os.environ.setdefault("KIVY_METRICS_DENSITY", f"{sys_dpi / 96.0:g}")
+
 from kivy.resources import resource_add_path
 
 sys.path.insert(0, os.path.dirname(__file__))
@@ -18,7 +47,10 @@ import pybindcef
 from kivy.config import Config
 from libs.config_handler import config_handler
 
+Config.set("graphics", "window_state", "hidden")
 Config.set("graphics", "maxfps", "60")
+Config.set("graphics", "vsync", "1")
+Config.set("graphics", "multisamples", "4")
 Config.set("input", "mouse", "mouse,multitouch_on_demand")
 Config.set("graphics", "fullscreen", "0")
 Config.set("graphics", "borderless", "0")
@@ -28,16 +60,6 @@ import registers
 from libs.cef_webview import CefWebView  # noqa: E402
 from libs.native_frame import NativeFrame
 from services.cef_service import cef_service
-
-if platform.system() == "Windows":
-    user32 = ctypes.windll.user32
-    try:
-        if hasattr(ctypes.windll.shcore, "SetProcessDpiAwareness"):
-            ctypes.windll.shcore.SetProcessDpiAwareness(1)
-        else:
-            ctypes.windll.user32.SetProcessDPIAware()
-    except Exception:
-        pass
 
 import re
 import weakref
@@ -179,27 +201,23 @@ class NfsBrowser(CarbonApp):
 
         self.main_screen.ids.main_layout.add_widget(self.manager_screens)
 
-        # Restore window state from config
-        if config_handler.get("window_state", "normal") == "maximized":
+        if platform.system() == "Windows":
+            self.native_frame.apply()
 
-            def _wait_and_maximize(dt):
-                # Only maximize AFTER the native frame hook is successfully attached!
-                if getattr(self, "native_frame", None) and getattr(
-                    self.native_frame, "wndproc_hook", None
-                ):
-                    # explicitly maximize to avoid toggle bugs if OS started it zoomed
-                    btn_max = self.main_screen.ids.toolbar.ids.btn_max
-                    if platform.system() == "Windows":
-                        hwnd = ctypes.windll.user32.GetActiveWindow()
+        def _show_window(_dt) -> None:
+            self.native_frame.show()
+            if config_handler.get("window_state", "normal") == "maximized":
+                btn_max = self.main_screen.ids.toolbar.ids.btn_max
+                if platform.system() == "Windows":
+                    hwnd = self.native_frame.get_hwnd()
+                    if hwnd:
                         ctypes.windll.user32.ShowWindow(hwnd, 3)
-                        btn_max.icon = "minimize"
-                    else:
-                        Window.maximize()
-                        btn_max.icon = "copy"
+                    btn_max.icon = "minimize"
                 else:
-                    Clock.schedule_once(_wait_and_maximize, 0.1)
+                    Window.maximize()
+                    btn_max.icon = "copy"
 
-            Clock.schedule_once(_wait_and_maximize, 0.1)
+        Clock.schedule_once(_show_window, 0)
 
         self._running = True
         self.loading_state(False)
