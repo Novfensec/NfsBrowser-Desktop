@@ -21,7 +21,7 @@ NfsBrowser is a modern web browser built with Python, integrating [Kivy](https:/
 
 > Currently for windows only!
 >
-> Get the latest executable for windows from https://drive.google.com/drive/folders/1d6iknd_MVvbrPHDMBkX-4CwKwTlOinEl?usp=drive_link
+> Get the latest setup/installer for windows from https://drive.google.com/file/d/1kvJOuPhDEaPxnb5JfDsB0pW3a5fUD2cF/view?usp=drive_link
 
 ## Build Instructions
 
